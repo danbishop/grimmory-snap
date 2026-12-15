@@ -22,8 +22,8 @@ summary: A self-hosted web app for organising your personal book collection
 description: |
   Grimmory is a self-hosted app that brings your entire book collection under one roof.
   Organise, read, annotate, sync, and share.
-  
-  **This is an unofficial snap.** After installing, and waiting for the the various
+
+  **This is an unofficial snap.** After installing, and waiting for the various
   services to start, your instance will be accessible at http://localhost:6060
 
   You'll probably want to connect the snap as follows to grant access to your books
@@ -70,60 +70,56 @@ confinement: strict
 parts:
   # Grimmory UI
   grimmory-ui:
-    plugin: npm
-    npm-include-node: false
+    plugin: nil
     build-snaps:
-      # use Node.js Snap during the build-time only
       - node/26/stable
-    # The remote repository URL
     source: https://github.com/grimmory-tools/grimmory.git
     source-type: git
-    # The specific subdirectory within the repo
-    source-subdir: frontend
     build-packages:
       - just
     override-pull: |
       craftctl default
-
-      # Find the latest tag on the current branch
+      git fetch --tags --force
       LATEST_TAG=$(git describe --tags --abbrev=0)
-      
-      # Switch the source code to that tag
-      git checkout $LATEST_TAG
+      git checkout "$LATEST_TAG"
     override-build: |
       echo "Building Grimmory UI..."
 
-      # Set proxies so that launchpad builds work
+      # Set proxies so that Launchpad builds work
       if [ -n "${http_proxy:-}" ]; then
-        export YARN_HTTP_PROXY="${http_proxy:-}"
-        export HTTP_PROXY="${http_proxy:-}"
-        export HTTPS_PROXY="${http_proxy:-}"
+        export YARN_HTTP_PROXY="${http_proxy}"
+        export HTTP_PROXY="${http_proxy}"
+        export HTTPS_PROXY="${http_proxy}"
       fi
 
       # Install and enable pnpm
       export PNPM_HOME="/pnpm"
       export PATH="${PNPM_HOME}:${PATH}"
-      npm install --ignore-scripts -g pnpm@11.18.0
-      cd ${CRAFT_PART_SRC}
+      PNPM_VERSION="$(node -p "require('./package.json').packageManager.split('@')[1]")" && \
+      npm install --ignore-scripts -g pnpm@${PNPM_VERSION}
+
+      cd "${CRAFT_PART_SRC}"
       pnpm fetch
       pnpm install --offline --frozen-lockfile --ignore-scripts
       CI=1 NG_CLI_ANALYTICS=false pnpm -C frontend run build:prod
-      
+
       # Build the UI
-      just -d "${CRAFT_PART_SRC}"/frontend --justfile "${CRAFT_PART_SRC}"/frontend/Justfile install
-      just -d "${CRAFT_PART_SRC}"/frontend --justfile "${CRAFT_PART_SRC}"/frontend/Justfile build
+      just -d "${CRAFT_PART_SRC}/frontend" --justfile "${CRAFT_PART_SRC}/frontend/Justfile" install
+      just -d "${CRAFT_PART_SRC}/frontend" --justfile "${CRAFT_PART_SRC}/frontend/Justfile" build
+
+      mkdir -p "${CRAFT_PART_INSTALL}/grimmory-ui"
+      cp -a "${CRAFT_PART_SRC}/frontend/dist/grimmory/browser" "${CRAFT_PART_INSTALL}/grimmory-ui/"
       echo "Finished building Grimmory UI"
-    override-stage: |
-      printenv
-      mkdir -p "${CRAFT_PRIME}"/grimmory-ui
-      cp -a ${CRAFT_PART_SRC}/frontend/dist/grimmory/browser/ "${CRAFT_PRIME}"/grimmory-ui
-      craftctl default
+    # Avoid shipping a duplicate UI copy alongside the Spring Boot JAR;
+    # remove this line if the backend serves UI assets from disk instead.
+    prime:
+      - -*
 
   backend:
     plugin: nil
     after:
       - grimmory-ui
-    source: https://github.com/grimmory-tools/grimmory
+    source: https://github.com/grimmory-tools/grimmory.git
     source-type: git
     build-packages:
       - openjdk-25-jdk-headless
@@ -133,31 +129,35 @@ parts:
       - openjdk-25-jre-headless
       - ca-certificates
       - ca-certificates-java
-    override-build: |
-      # Find the latest tag on the current branch
-      LATEST_TAG=$(git describe --tags --abbrev=0)
-      # Switch the source code to that tag
-      git checkout $LATEST_TAG
-      # Set the snap version to match this tag
-      craftctl set version=$LATEST_TAG
-      echo "Building Grimmory backend"
-      export JAVA_HOME="${SNAPCRAFT_PART_INSTALL}/usr/lib/jvm/java-25-openjdk-${SNAP_ARCH}"
-      cd backend
-      if [ ! -z ${https_proxy+x} ]; then
-        https_proxy_host=$(echo $https_proxy | cut -d'/' -f3 | cut -d':' -f1);
-        https_proxy_port=$(echo $https_proxy | cut -d'/' -f3 | cut -d':' -f2);
-        gradle_opts="-Dhttp.proxyHost=$https_proxy_host -Dhttp.proxyPort=$https_proxy_port -Dhttps.proxyHost=$https_proxy_host -Dhttps.proxyPort=$https_proxy_port";
-      else
-        gradle_opts="";
-      fi
-      ./gradlew --no-daemon -PfrontendDistDir="${CRAFT_PRIME}"/grimmory-ui/browser $gradle_opts bootJar
-      echo "Finished building Grimmory backend"
-    override-stage: |
-      printenv
-      mkdir -p "${CRAFT_PRIME}"/bin
-      cp -a ${CRAFT_PART_BUILD}/backend/build/libs/backend-0.0.1-SNAPSHOT.jar ${SNAPCRAFT_PRIME}/bin/
+      - libjna-jni
+    override-pull: |
       craftctl default
-  
+      git fetch --tags --force
+      LATEST_TAG=$(git describe --tags --abbrev=0)
+      git checkout "$LATEST_TAG"
+      craftctl set version="$LATEST_TAG"
+    override-build: |
+      echo "Building Grimmory backend..."
+      LATEST_TAG=$(git describe --tags --abbrev=0)
+      export APP_VERSION="${LATEST_TAG}"
+      export JAVA_HOME="/usr/lib/jvm/java-25-openjdk-${CRAFT_ARCH_BUILD_FOR}"
+      cd "${CRAFT_PART_SRC}/backend"
+
+      if [ -n "${https_proxy:-}" ]; then
+        https_proxy_host=$(echo "$https_proxy" | cut -d'/' -f3 | cut -d':' -f1)
+        https_proxy_port=$(echo "$https_proxy" | cut -d'/' -f3 | cut -d':' -f2)
+        gradle_opts="-Dhttp.proxyHost=$https_proxy_host -Dhttp.proxyPort=$https_proxy_port -Dhttps.proxyHost=$https_proxy_host -Dhttps.proxyPort=$https_proxy_port"
+      else
+        gradle_opts=""
+      fi
+
+      ./gradlew --no-daemon -PfrontendDistDir="${CRAFT_STAGE}/grimmory-ui/browser" $gradle_opts bootJar
+
+      mkdir -p "${CRAFT_PART_INSTALL}/bin"
+      JAR_PATH=$(find "${CRAFT_PART_SRC}/backend/build/libs" -maxdepth 1 -name '*.jar' ! -name '*-plain.jar' | head -n 1)
+      cp -a "${JAR_PATH}" "${CRAFT_PART_INSTALL}/bin/backend-0.0.1-SNAPSHOT.jar"
+      echo "Finished building Grimmory backend"
+
   # Server wrapper scripts
   server-wrappers:
     plugin: dump
@@ -169,34 +169,24 @@ parts:
       grimmory-start-server: bin/grimmory-start-server
 
   kepub-tools:
-    plugin: dump
-    source: .
+    plugin: nil
     build-packages:
       - curl
-    override-pull: |
-      set -e  # Exit immediately if a command fails
+    override-build: |
+      set -e
+      echo "Targeting architecture: ${CRAFT_ARCH_BUILD_FOR}"
 
-      # 1. Determine the target architecture safely
-      # Uses CRAFT_ARCH if available, otherwise falls back to SNAPCRAFT_ARCH_ON_SET
-      TARGET_ARCH="${CRAFT_ARCH:-${SNAPCRAFT_ARCH_ON_SET:-amd64}}"
-      echo "Targeting architecture: $TARGET_ARCH"
-
-      # 2. Map the architecture to the repository's naming convention
-      case "$TARGET_ARCH" in
-        amd64)  ARCH_SUFFIX="linux-64bit" ;;
-        arm64)  ARCH_SUFFIX="linux-arm64" ;;
-        armhf)  ARCH_SUFFIX="linux-arm" ;;
-        *)      echo "Unsupported architecture: $TARGET_ARCH"; exit 1 ;;
+      case "${CRAFT_ARCH_BUILD_FOR}" in
+        amd64) ARCH_SUFFIX="linux-64bit" ;;
+        arm64) ARCH_SUFFIX="linux-arm64" ;;
+        armhf) ARCH_SUFFIX="linux-arm" ;;
+        *)     echo "Unsupported architecture: ${CRAFT_ARCH_BUILD_FOR}"; exit 1 ;;
       esac
-     
-      # 3. Download the binary and make it executable
-      curl -L -o kepubify "https://github.com/pgaskin/kepubify/releases/download/v4.0.4/kepubify-${ARCH_SUFFIX}"
-      chmod +x kepubify
 
-      # 4. Run the default pull logic to finalise the stage
-      craftctl default
-    organize:
-      kepubify: bin/kepubify
+      mkdir -p "${CRAFT_PART_INSTALL}/bin"
+      curl -fL -o "${CRAFT_PART_INSTALL}/bin/kepubify" \
+        "https://github.com/pgaskin/kepubify/releases/download/v4.0.4/kepubify-${ARCH_SUFFIX}"
+      chmod +x "${CRAFT_PART_INSTALL}/bin/kepubify"
 
 apps:
   # MariaDB daemon
@@ -220,13 +210,13 @@ apps:
     environment:
       LC_ALL: C.UTF-8
       LANG: C.UTF-8
-      JAVA_HOME: $SNAP/usr/lib/jvm/java-25-openjdk-amd64/
       LD_LIBRARY_PATH: $LD_LIBRARY_PATH:$SNAP/usr/lib
-      JAVA_OPTS: -Djna.library.path=$SNAP/usr/lib/x86_64-linux-gnu/jni/libjnidispatch.system.so -Djna.tmpdir=/tmp
+      APP_VERSION: $SNAP_VERSION
+
   kepubify:
     command: bin/kepubify
     plugs: [home, removable-media]
-    
+
 lint:
   ignore:
     - library
